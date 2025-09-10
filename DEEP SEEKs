@@ -1,0 +1,183 @@
+AUTO BLOG BOT
+
+**ai_article_bot_gemini.py**
+```python
+import requests
+import schedule
+import time
+import os
+import random
+import json
+import google.generativeai as genai
+from dotenv import load_dotenv
+from playwright.sync_api import sync_playwright
+
+load_dotenv("config.env")
+
+# Configure Gemini API
+GEMINI_API_KEY = os.getenv('GEMINI_API_KEY')
+genai.configure(api_key=GEMINI_API_KEY)
+AI_MODEL = genai.GenerativeModel('gemini-pro')
+
+# WordPress Configuration
+WP_URL = os.getenv('WP_URL') + '/wp-json/wp/v2/posts'
+WP_USERNAME = os.getenv('WP_USERNAME')
+WP_APP_PASSWORD = os.getenv('WP_APP_PASSWORD')
+WP_AUTH = (WP_USERNAME, WP_APP_PASSWORD)
+RESEARCH_BASE_URL = "https://ithy.com"
+KEYWORD_FILE = 'keywords.txt'
+
+def get_next_keyword():
+    try:
+        with open(KEYWORD_FILE, 'r') as f:
+            keywords = f.read().splitlines()
+        if not keywords:
+            return None
+        next_keyword = keywords[0]
+        rotated_keywords = keywords[1:] + [keywords[0]]
+        with open(KEYWORD_FILE, 'w') as f:
+            f.write('\n'.join(rotated_keywords))
+        return next_keyword
+    except FileNotFoundError:
+        return None
+
+def conduct_deep_research(keyword):
+    research_context = ""
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        context = browser.new_context(user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
+        page = context.new_page()
+        try:
+            page.goto(RESEARCH_BASE_URL, timeout=60000)
+            page.wait_for_timeout(3000)
+            search_selector = "input[type='search'], input[type='text']"
+            page.fill(search_selector, keyword)
+            page.press(search_selector, "Enter")
+            page.wait_for_timeout(5000)
+            content_selector = "article, .post, .content, .summary"
+            page.wait_for_selector(content_selector, timeout=10000)
+            elements = page.query_selector_all(content_selector)
+            research_data = []
+            for element in elements[:10]:
+                text = element.inner_text().strip()
+                if text and len(text) > 50:
+                    research_data.append(text)
+            if research_data:
+                research_context = "\n".join(research_data)[:6000]
+        except Exception as e:
+            research_context = f"Research error: {e}"
+        finally:
+            browser.close()
+    return research_context
+
+def generate_ai_content(keyword, research_context):
+    prompt_config = {
+        "persona": {
+            "name": "Julian Cross",
+            "voice": "Expert, concise, slightly cynical writer",
+            "banned_phrases": ["however", "furthermore", "in conclusion", "it is important"]
+        },
+        "topic": keyword,
+        "primary_keyword": keyword,
+        "mandatory_rules": [
+            "Vary sentence length dramatically",
+            "Include sentence fragments and contractions",
+            "Add personal anecdote or sensory detail",
+            "State strong controversial opinion",
+            "Create irresistible hook in first paragraph",
+            "Use benefit-driven subheadings",
+            "Naturally incorporate primary keyword"
+        ]
+    }
+    
+    ultimate_prompt = f"""
+    You are {prompt_config['persona']['name']}. {prompt_config['persona']['voice']}
+    Never use: {', '.join(prompt_config['persona']['banned_phrases'])}
+
+    Research Context:
+    {research_context}
+
+    Rules:
+    {chr(10).join(['- ' + rule for rule in prompt_config['mandatory_rules']])}
+
+    Write about: {prompt_config['topic']}
+    """
+
+    try:
+        response = AI_MODEL.generate_content(ultimate_prompt)
+        return response.text.strip()
+    except Exception as e:
+        print(f"Content generation failed: {e}")
+        return None
+
+def post_to_wordpress(title, content, keyword):
+    post_data = {
+        'title': title,
+        'content': content,
+        'status': 'publish',
+        'slug': keyword.lower().replace(' ', '-')
+    }
+    try:
+        response = requests.post(WP_URL, auth=WP_AUTH, json=post_data, timeout=60)
+        return response.status_code == 201
+    except Exception:
+        return False
+
+def scheduled_posting_job():
+    keyword = get_next_keyword()
+    if not keyword:
+        return
+
+    research_context = conduct_deep_research(keyword)
+    article_content = generate_ai_content(keyword, research_context)
+
+    if article_content:
+        title_options = [
+            f"The Truth About {keyword}",
+            f"{keyword}: What They Won't Tell You",
+            f"Ultimate Guide to {keyword}",
+            f"{keyword} Secrets Revealed"
+        ]
+        post_title = random.choice(title_options)
+        if post_to_wordpress(post_title, article_content, keyword):
+            print(f"Posted: {post_title}")
+        else:
+            print("Failed to post article")
+    else:
+        print("Content generation failed")
+
+def main():
+    schedule.every(6).hours.do(scheduled_posting_job)
+    scheduled_posting_job()
+    while True:
+        schedule.run_pending()
+        time.sleep(1)
+
+if __name__ == "__main__":
+    main()
+```
+
+**config.env**
+```ini
+GEMINI_API_KEY=your_gemini_api_key_here
+WP_URL=https://yourwebsite.com
+WP_USERNAME=admin
+WP_APP_PASSWORD=your_application_password_here
+```
+
+**requirements.txt**
+```txt
+requests
+schedule
+python-dotenv
+playwright
+google-generativeai
+```
+
+**Setup Instructions**
+1. Create `keywords.txt` with one keyword per line
+2. Install requirements: `pip install -r requirements.txt`
+3. Install Playwright browsers: `playwright install chromium`
+4. Set up WordPress Application Passwords
+5. Configure `config.env` with your Gemini API key and WordPress credentials
+6. Run: `python ai_article_bot_gemini.py`
